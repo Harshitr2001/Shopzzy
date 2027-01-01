@@ -1,34 +1,36 @@
-const app = require('./app');
-const connectDatabase = require('./config/database');
-const cloudinary = require('cloudinary');
+import { createApp } from './src/app.js';
+import { config } from './src/config.js';
+import { connectDatabase, disconnectDatabase } from './src/database.js';
+import { cancelExpiredOrders } from './src/services/orders.js';
 
-process.on('uncaughtException', (err) => {
-    console.log(`ERROR: ${err.stack}`);
-    console.log('Shutting down due to uncaught exception');
-    process.exit(1)
+const EXPIRY_CHECK_INTERVAL = 60 * 1000;
+
+await connectDatabase();
+
+const expiryTimer = setInterval(
+  () =>
+    cancelExpiredOrders().catch(error =>
+      console.error('Unpaid orders could not be checked', error)
+    ),
+  EXPIRY_CHECK_INTERVAL
+);
+
+const server = createApp().listen(config.port, error => {
+  if (error) throw error;
+  console.log(`Shopzzy API listening on port ${config.port} (${config.env})`);
+  console.log(
+    `Payments: ${config.payments.mode}, uploads: ${config.storage.mode}, email: ${config.mail.mode}`
+  );
 });
 
-if (process.env.NODE_ENV !== 'PRODUCTION') {
-    require('dotenv').config({ path: 'backend/config/config.env' })
-}
+const shutdown = async () => {
+  clearInterval(expiryTimer);
+  await new Promise(resolve => {
+    server.close(resolve);
+    server.closeIdleConnections();
+  });
+  await disconnectDatabase();
+};
 
-cloudinary.config({
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-    api_key: process.env.CLOUDINARY_API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET
-});
-
-connectDatabase();
-
-
-const server = app.listen(4000, () => {
-    console.log(`Server started on PORT: ${4000} in ${process.env.NODE_ENV} mode.`)
-});
-
-process.on('unhandledRejection', (err) => {
-    console.log(`ERROR: ${err.stack}`);
-    console.log('Shutting down the server due to Unhandled Promise rejection');
-    server.close(() => {
-        process.exit(1)
-    })
-});
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);
